@@ -64,7 +64,13 @@
        :width         :500px
        :height        :420px
        :display       :block
-       :margin        "1rem 0"}]
+       :margin        "1rem 0"
+       :cursor        :pointer}]
+
+     [:.chart-hint
+      {:color         "#cbd5e1"
+       :font-size     :0.9em
+       :margin-bottom :0.5rem}]
 
      ;; Label styling (inside canvas children)
      [:.chart-label
@@ -173,12 +179,17 @@
 ;; ---- HTML label rendering (canvas children) ----
 
 (defn chart-label [{:keys [id label val color]}]
-  [:div.chart-label
-   {:id    id
-    :data-val   (str (double val))
-    :data-color color}
-   [:span.chart-val (str (Math/round (* val 100.0)) "%")]
-   label])
+  (let [pct (Math/round (* val 100.0))]
+    [:div.chart-label
+     {:id         id
+      :data-id    id
+      :data-val   (str (double val))
+      :data-color color
+      :role       "listitem"
+      :tabindex   "0"
+      :aria-label (str label ": " pct "%")}
+     [:span.chart-val (str pct "%")]
+     label]))
 
 ;; ---- Actions ----
 
@@ -205,6 +216,15 @@
 (defaction handler-remove-slice [{:keys [db]}]
   (swap! db update :slices
     (fn [s] (if (> (count s) 1) (pop s) s))))
+
+(defaction handler-remove-slice-by-id [{:keys [db] {:strs [id]} :query-params}]
+  (when id
+    (swap! db update :slices
+      (fn [s]
+        (if (> (count s) 1)
+          (let [next-slices (vec (remove #(= id (:id %)) s))]
+            (if (seq next-slices) next-slices s))
+          s)))))
 
 (defaction handler-reset [{:keys [db]}]
   (swap! db assoc :slices default-slices))
@@ -236,20 +256,27 @@
 
        ;; Current chart type indicator
        [:div
-        [:span.chart-type-badge
+        [:span.chart-type-badge nil
          (str (chart-emoji chart-type) " "
            (chart-labels chart-type)
            " (" n " slices)")]]
 
+       [:p.chart-hint nil
+        "Click a chart section to remove that fruit, or focus a label and press Enter/Delete. Chart changes animate locally; data still comes from the server."]
+
        ;; THE CANVAS — chart type as a data attribute
        ;; Server sets data-chart-type; client JS dispatches renderer
        [:canvas.chart-canvas
-        {:id              "chart"
-         :layoutsubtree   "true"
-         :width           500
-         :height          420
-         :data-chart-type chart-type
-         :data-init       "window.__setupChartCanvas(el)"}
+        {:id                 "chart"
+         :layoutsubtree      "true"
+         :width              500
+         :height             420
+         :role               "list"
+         :aria-label         (str (chart-labels chart-type) " of fruit shares")
+         :data-chart-type    chart-type
+         :data-remove-url    handler-remove-slice-by-id
+         :data-transition-ms 900
+         :data-init          "window.__setupChartCanvas(el)"}
 
         ;; Canvas children — same data, different rendering per chart type
         (map chart-label slices)]
@@ -266,7 +293,7 @@
           "↺ Reset (3)"]]
 
         ;; Chart type sequence indicator
-        [:div.chart-sequence
+        [:div.chart-sequence nil
          (for [i (range (max 1 (- n 2)) (+ n 4))]
            (let [ct (chart-type-for-count i)]
              [:span.seq-item
@@ -275,7 +302,7 @@
 
        ;; Explanation
        [:h2 "Architecture"]
-       [:pre
+       [:pre nil
         (str
           "Server (Clojure)          Client (Datastar + JS)\n"
           "─────────────────         ──────────────────────\n"
@@ -287,7 +314,11 @@
           "  → swap! atom              → SSE re-render\n"
           "  → refresh-all!            → idiomorph updates children\n"
           "                            → paint event fires\n"
+          "                            → hic.js stages exit/enter animation\n"
           "                            → canvas redraws with new type\n"
+          "\n"
+          "Canvas section click        hic.js hit-tests current chart region\n"
+          "  → POST remove?id=<id>       → targeted server-side removal\n"
           "\n"
           "Slice count → chart type (mod 5):\n"
           (str/join "\n"
@@ -305,7 +336,7 @@
 
 (defn -main [& _]
   (h/start-app
-    {:port           8090
+    {:port           8091
      :max-refresh-ms 50
      :ctx-start      ctx-start
      :ctx-stop       (fn [_] nil)
